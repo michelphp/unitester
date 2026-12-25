@@ -4,17 +4,21 @@
     "type": "library",
     "autoload": {
         "psr-4": {
-            "Michel\\UniTester\\": "src",
-            "Test\\Michel\\UniTester\\": "tests"
+            "Michel\\UniTester\\": "src"
         },
         "files": [
             "src/assert.php"
         ]
     },
+    "autoload-dev": {
+        "psr-4": {
+            "Test\\Michel\\UniTester\\": "tests"
+        }
+    },
     "require": {
         "php": ">=7.4",
         "ext-mbstring": "*",
-        "psr/container": "^2.0"
+        "psr/container": "^1.0 || ^2.0"
     },
     "license": "MIT",
     "authors": [

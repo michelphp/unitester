@@ -22,12 +22,18 @@ function _dump($value): string
     if (is_string($value)) {
         return "'{$value}'";
     }
+    if (is_float($value)) {
+        // var_export() keeps every digit: 0.1 + 0.2 shows 0.30000000000000004, not 0.3
+        return var_export($value, true);
+    }
     if (is_array($value)) {
         // Use json_encode for compact array representation
-        return json_encode($value, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+        $json = json_encode($value, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_PARTIAL_OUTPUT_ON_ERROR);
+        return $json !== false ? $json : 'array(' . count($value) . ')';
     }
     if (is_object($value)) {
-        return get_class($value) . ' ' . json_encode($value, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+        $json = json_encode($value, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_PARTIAL_OUTPUT_ON_ERROR);
+        return get_class($value) . ' ' . ($json !== false ? $json : '{}');
     }
     if (is_resource($value)) {
         return get_resource_type($value);
@@ -206,7 +212,7 @@ function assert_string_ends_with($haystack, $needle, string $message = ''): void
         $needleStr = _dump_with_type($needle);
         throw new AssertionFailureException($message ?: "Expected needle to be string, got {$needleStr}");
     }
-    if (substr($haystack, -strlen($needle)) !== $needle) {
+    if ($needle !== '' && substr($haystack, -strlen($needle)) !== $needle) {
         throw new AssertionFailureException($message ?: "Expected '{$haystack}' to end with '{$needle}'");
     }
 }
@@ -277,6 +283,10 @@ function assert_execution_time_less_than(float $maxMs, callable $callback, strin
     }
 }
 
+/**
+ * Memory still used after the callback returns (what it keeps: caches, static properties, leaks).
+ * Memory the callback allocates and frees is not counted: use assert_peak_memory_usage_less_than() for that.
+ */
 function assert_memory_usage_less_than(int $maxBytes, callable $callback, string $message = ''): void
 {
     $startMemory = memory_get_usage();
@@ -286,6 +296,24 @@ function assert_memory_usage_less_than(int $maxBytes, callable $callback, string
 
     if ($memoryUsage > $maxBytes) {
         throw new AssertionFailureException($message ?: "Expected memory usage to be less than {$maxBytes} bytes, but it used {$memoryUsage} bytes");
+    }
+}
+
+/**
+ * Highest memory used while the callback runs, temporary allocations included. Requires PHP 8.2.
+ */
+function assert_peak_memory_usage_less_than(int $maxBytes, callable $callback, string $message = ''): void
+{
+    if (!function_exists('memory_reset_peak_usage')) {
+        throw new \LogicException('assert_peak_memory_usage_less_than() requires PHP 8.2 or later.');
+    }
+    $startMemory = memory_get_usage();
+    memory_reset_peak_usage();
+    $callback();
+    $memoryUsage = memory_get_peak_usage() - $startMemory;
+
+    if ($memoryUsage > $maxBytes) {
+        throw new AssertionFailureException($message ?: "Expected peak memory usage to be less than {$maxBytes} bytes, but it used {$memoryUsage} bytes");
     }
 }
 

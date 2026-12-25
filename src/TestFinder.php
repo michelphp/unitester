@@ -28,51 +28,82 @@ final class TestFinder
                 continue;
             }
 
-            $class = self::extractNamespaceAndClass($file->getPathname());
-            if (class_exists($class) && is_subclass_of($class, TestCase::class)) {
-                $testClasses[] = $class;
+            foreach (self::extractClasses($file->getPathname()) as $class) {
+                if (class_exists($class) && is_subclass_of($class, TestCase::class) && !(new \ReflectionClass($class))->isAbstract()) {
+                    $testClasses[] = $class;
+                }
             }
         }
         return $testClasses;
     }
 
-    private static function extractNamespaceAndClass(string $filePath): string
+    /**
+     * Every class declared in the file, with its namespace.
+     *
+     * @return string[]
+     */
+    private static function extractClasses(string $filePath): array
     {
         if (!file_exists($filePath)) {
             throw new \InvalidArgumentException('File not found: ' . $filePath);
         }
 
-        $contents = file_get_contents($filePath);
+        $tokens = token_get_all(file_get_contents($filePath));
+        $nameTokens = [T_STRING, T_NS_SEPARATOR];
+        if (defined('T_NAME_QUALIFIED')) {
+            // PHP 8 reads "Foo\Bar" as one token
+            $nameTokens[] = T_NAME_QUALIFIED;
+        }
+
         $namespace = '';
-        $class = '';
-        $isExtractingNamespace = false;
-        $isExtractingClass = false;
-
-        foreach (token_get_all($contents) as $token) {
-            if (is_array($token) && $token[0] == T_NAMESPACE) {
-                $isExtractingNamespace = true;
+        $classes = [];
+        $count = count($tokens);
+        for ($i = 0; $i < $count; $i++) {
+            $token = $tokens[$i];
+            if (!is_array($token)) {
+                continue;
             }
 
-            if (is_array($token) && $token[0] == T_CLASS) {
-                $isExtractingClass = true;
-            }
-
-            if ($isExtractingNamespace) {
-                if (is_array($token) && in_array($token[0], [T_STRING, T_NS_SEPARATOR,  265 /* T_NAME_QUALIFIED For PHP 8*/])) {
-                    $namespace .= $token[1];
-                } else if ($token === ';') {
-                    $isExtractingNamespace = false;
+            if ($token[0] === T_NAMESPACE) {
+                $namespace = '';
+                for ($i++; $i < $count && $tokens[$i] !== ';' && $tokens[$i] !== '{'; $i++) {
+                    if (is_array($tokens[$i]) && in_array($tokens[$i][0], $nameTokens, true)) {
+                        $namespace .= $tokens[$i][1];
+                    }
                 }
+                continue;
             }
 
-            if ($isExtractingClass) {
-                if (is_array($token) && $token[0] == T_STRING) {
-                    $class = $token[1];
-                    break;
-                }
+            if ($token[0] !== T_CLASS) {
+                continue;
+            }
+            // "Foo::class" and "new class" are not class declarations
+            $previous = self::significantToken($tokens, $i, -1);
+            if (is_array($previous) && in_array($previous[0], [T_DOUBLE_COLON, T_NEW], true)) {
+                continue;
+            }
+            $name = self::significantToken($tokens, $i, 1);
+            if (is_array($name) && $name[0] === T_STRING) {
+                $classes[] = $namespace !== '' ? $namespace . '\\' . $name[1] : $name[1];
             }
         }
-        return $namespace ? $namespace . '\\' . $class : $class;
+        return $classes;
+    }
+
+    /**
+     * The closest token before ($step = -1) or after ($step = 1), skipping whitespace and comments.
+     *
+     * @return array|string|null
+     */
+    private static function significantToken(array $tokens, int $index, int $step)
+    {
+        for ($i = $index + $step; isset($tokens[$i]); $i += $step) {
+            if (is_array($tokens[$i]) && in_array($tokens[$i][0], [T_WHITESPACE, T_COMMENT, T_DOC_COMMENT], true)) {
+                continue;
+            }
+            return $tokens[$i];
+        }
+        return null;
     }
 
 }

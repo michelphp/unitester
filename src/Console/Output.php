@@ -42,12 +42,19 @@ final class Output
         'light_gray' => '47',
     ];
 
-    public function __construct(callable $output = null)
+    private bool $decorated = true;
+
+    private ?int $terminalWidth = null;
+
+    public function __construct(?callable $output = null)
     {
         if ($output === null) {
             $output = function ($message) {
                 fwrite(STDOUT, $message);
             };
+            // No colors when STDOUT is a file or a pipe (CI logs), or when NO_COLOR is set
+            $noColor = getenv('NO_COLOR') !== false && getenv('NO_COLOR') !== '';
+            $this->decorated = !$noColor && (!defined('STDOUT') || !function_exists('stream_isatty') || stream_isatty(STDOUT));
         }
         $this->output = $output;
     }
@@ -59,10 +66,10 @@ final class Output
     {
         $formattedMessage = '';
 
-        if ($color) {
+        if ($this->decorated && $color && isset(self::FOREGROUND_COLORS[$color])) {
             $formattedMessage .= "\033[" . self::FOREGROUND_COLORS[$color] . 'm';
         }
-        if ($background) {
+        if ($this->decorated && $background && isset(self::BG_COLORS[$background])) {
             $formattedMessage .= "\033[" . self::BG_COLORS[$background] . 'm';
         }
 
@@ -175,6 +182,14 @@ final class Output
 
     private function geTerminalWidth(): int
     {
-        return ((int)exec('tput cols') ?? 85 - 5);
+        if ($this->terminalWidth === null) {
+            $width = 0;
+            if (getenv('TERM') && function_exists('exec')) {
+                $width = (int) @exec('tput cols');
+            }
+            // Without a terminal (CI, cron, docker without -t), tput gives nothing: wordwrap() needs a width
+            $this->terminalWidth = $width > 0 ? $width : 80;
+        }
+        return $this->terminalWidth;
     }
 }

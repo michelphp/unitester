@@ -15,7 +15,7 @@ abstract class TestCase
     private ?ContainerInterface $container;
     private ?Output $output = null;
 
-    final public function __construct(ContainerInterface $container = null)
+    final public function __construct(?ContainerInterface $container = null)
     {
         $this->container = $container;
     }
@@ -47,13 +47,18 @@ abstract class TestCase
 
     final public function run(): void
     {
-        $this->setUp();
-
         try {
+            $this->setUp();
             $this->execute();
-        } finally {
-            $this->tearDown();
+        } catch (Throwable $e) {
+            // Clean up even when setUp() failed, but report the first error, not one from tearDown()
+            try {
+                $this->tearDown();
+            } catch (Throwable $tearDownError) {
+            }
+            throw $e;
         }
+        $this->tearDown();
     }
 
     final public function getContainer(): ContainerInterface
@@ -174,7 +179,7 @@ abstract class TestCase
         $this->assertions++;
     }
 
-    final protected function expectException(string $exception, callable $callable, string $message = null): void
+    final protected function expectException(string $exception, callable $callable, ?string $message = null): void
     {
         try {
             $callable();
@@ -218,6 +223,12 @@ abstract class TestCase
     final protected function assertMemoryUsageLessThan(int $maxBytes, callable $callback, string $message = ''): void
     {
         assert_memory_usage_less_than($maxBytes, $callback, $message);
+        $this->assertions++;
+    }
+
+    final protected function assertPeakMemoryUsageLessThan(int $maxBytes, callable $callback, string $message = ''): void
+    {
+        assert_peak_memory_usage_less_than($maxBytes, $callback, $message);
         $this->assertions++;
     }
 

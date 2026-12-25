@@ -3,7 +3,7 @@
 namespace Michel\UniTester;
 
 use LogicException;
-use Michel\Unitester\Console\Output;
+use Michel\UniTester\Console\Output;
 use Psr\Container\ContainerExceptionInterface;
 use Psr\Container\ContainerInterface;
 use Psr\Container\NotFoundExceptionInterface;
@@ -51,6 +51,11 @@ final class TestExecutor
 
         $this->output->writeln('');
         $this->printSummary($passedTests, $failedTests, $assertions);
+        if ($passedTests + $failedTests === 0) {
+            // A wrong folder or autoload must not look like a green run
+            $this->output->warning('No test found. Check the folder and that your tests are in the Composer autoload.');
+            return self::TEST_FAILED;
+        }
         if ($failedTests == 0) {
             $this->output->success('All tests passed.');
             $this->output->writeln('Memory usage: ' . self::memoryConvert(memory_get_peak_usage() - $memory));
@@ -94,6 +99,10 @@ final class TestExecutor
     {
         $message = $e->getMessage();
         $this->output->writeln(sprintf('❌ Critical error in %s: %s', get_class($e), $message));
+        $location = self::testLocation($e);
+        if ($location !== null) {
+            $this->output->writeln('at ' . $location);
+        }
         $this->output->writeln('Stack trace:');
         $this->output->writeln($e->getTraceAsString());
 
@@ -113,8 +122,25 @@ final class TestExecutor
         ]);
     }
 
+    /**
+     * The first file:line outside UniTester: the line of the test that failed, not the line of assert.php.
+     */
+    private static function testLocation(Throwable $e): ?string
+    {
+        $frames = array_merge([['file' => $e->getFile(), 'line' => $e->getLine()]], $e->getTrace());
+        foreach ($frames as $frame) {
+            if (isset($frame['file'], $frame['line']) && strpos($frame['file'], __DIR__ . DIRECTORY_SEPARATOR) !== 0) {
+                return $frame['file'] . ':' . $frame['line'];
+            }
+        }
+        return null;
+    }
+
     private static function memoryConvert(int $size): string
     {
+        if ($size <= 0) {
+            return '0 B';
+        }
         $unit = array('B', 'KB', 'MB', 'GB', 'TB', 'PB');
         return @round($size / pow(1024, ($i = floor(log($size, 1024)))), 2) . ' ' . $unit[$i];
     }

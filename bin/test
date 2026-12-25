@@ -11,6 +11,7 @@ use Test\Michel\UniTester\AssertionTest;
 use Test\Michel\UniTester\ComparisonTest;
 use Test\Michel\UniTester\ExceptionHandlingTest;
 use Test\Michel\UniTester\PerformanceFileTest;
+use Test\Michel\UniTester\SecondClassTest;
 use function Michel\UniTester\assert_empty;
 use function Michel\UniTester\assert_equals;
 use function Michel\UniTester\assert_not_strict_equals;
@@ -39,6 +40,7 @@ use function Michel\UniTester\assert_directory_exists;
 use function Michel\UniTester\assert_is_readable;
 use function Michel\UniTester\assert_is_writable;
 use function Michel\UniTester\fail;
+use function Michel\UniTester\assert_peak_memory_usage_less_than;
 
 if (file_exists(dirname(__DIR__) . '/vendor/autoload.php')) {
     $composer = require dirname(__DIR__) . '/vendor/autoload.php';
@@ -52,7 +54,7 @@ if (file_exists(dirname(__DIR__) . '/vendor/autoload.php')) {
 
 final class SelfTest
 {
-    private static array $listOfTestClasses = [AssertionTest::class, ComparisonTest::class, ExceptionHandlingTest::class, PerformanceFileTest::class];
+    private static array $listOfTestClasses = [AssertionTest::class, ComparisonTest::class, ExceptionHandlingTest::class, PerformanceFileTest::class, SecondClassTest::class];
 
     public static function run(): void
     {
@@ -85,6 +87,11 @@ final class SelfTest
             self::log('--- Starting TestRunner Tests ---');
             self::testTestRunner();
             self::log('--- ✅ TestRunner Tests Passed ---');
+            self::log('');
+
+            self::log('--- Starting Fixes Tests ---');
+            self::testFixes();
+            self::log('--- ✅ Fixes Tests Passed ---');
             self::log('');
 
             self::log('✅ All tests passed successfully!');
@@ -235,10 +242,11 @@ final class SelfTest
             $testFinder = new TestFinder(dirname(__DIR__) . '/tests');
             $foundTests = $testFinder->find();
 
-            self::expected(count($foundTests) === 4, 'Expected 4 tests, got ' . count($foundTests));
+            // 5 tests: FakeTest is not a TestCase, BaseTestCase is abstract, SecondClassTest is the second class of its file
+            self::expected(count($foundTests) === 5, 'Expected 5 tests, got ' . count($foundTests));
 
             foreach ($testFinder->find() as $test) {
-                self::expected(in_array($test, self::$listOfTestClasses), 'Expected ' . implode(', ', self::$listOfTestClasses) . ', got ' . is_string($test) ? $test : gettype($test));
+                self::expected(in_array($test, self::$listOfTestClasses), 'Expected ' . implode(', ', self::$listOfTestClasses) . ', got ' . (is_string($test) ? $test : gettype($test)));
             }
         } catch (Throwable $e) {
             throw new RuntimeException($e->getMessage());
@@ -260,6 +268,7 @@ final class SelfTest
                     self::expected($test->getAssertions() === 2, 'Expected 2 assertions, got ' . $test->getAssertions());
                     break;
                 case ExceptionHandlingTest::class:
+                case SecondClassTest::class:
                     self::expected($test->getAssertions() === 1, 'Expected 1 assertions, got ' . $test->getAssertions());
                     break;
                 case PerformanceFileTest::class:           
@@ -344,7 +353,107 @@ final class SelfTest
         self::expected($code === 0, 'Expected code 0, got ' . $code);
     }
 
-    private static function expected($condition, string $errorMessage = null): void
+    private static function testFixes(): void
+    {
+        // Without a terminal (CI), success() and error() must not crash
+        $term = getenv('TERM');
+        putenv('TERM');
+        $output = new Output(function (string $message) {
+        });
+        $output->success('No terminal');
+        $output->error(str_repeat('word ', 50));
+        if ($term !== false) {
+            putenv('TERM=' . $term);
+        }
+
+        // No test found: a warning and an error code, not "All tests passed"
+        $emptyDir = sys_get_temp_dir() . '/unitester_empty_' . getmypid();
+        @mkdir($emptyDir);
+        $text = '';
+        $output = new Output(function (string $message) use (&$text) {
+            $text .= $message;
+        });
+        $code = TestRunnerCli::run($output, ['', $emptyDir]);
+        @rmdir($emptyDir);
+        self::expected($code === 1, 'Expected code 1, got ' . $code);
+        self::expected(strpos($text, 'No test found') !== false, 'Expected "No test found"');
+        self::expected(strpos($text, 'All tests passed') === false, 'Expected no "All tests passed"');
+
+        // tearDown() runs when setUp() fails, and the setUp() error is the one reported
+        $test = new class extends TestCase {
+            public static bool $tornDown = false;
+
+            protected function setUp(): void
+            {
+                throw new LogicException('setUp failed');
+            }
+
+            protected function tearDown(): void
+            {
+                self::$tornDown = true;
+            }
+
+            protected function execute(): void
+            {
+            }
+        };
+        try {
+            $test->run();
+            self::expected(false, 'Expected the setUp() exception');
+        } catch (LogicException $e) {
+            self::expected($e->getMessage() === 'setUp failed', 'Expected "setUp failed", got ' . $e->getMessage());
+        }
+        self::expected($test::$tornDown === true, 'Expected tearDown() after a failed setUp()');
+
+        // A failure shows the line of the test, not the line of assert.php
+        $text = '';
+        $output = new Output(function (string $message) use (&$text) {
+            $text .= $message;
+        });
+        $failingTest = new class extends TestCase {
+            protected function setUp(): void
+            {
+            }
+
+            protected function tearDown(): void
+            {
+            }
+
+            protected function execute(): void
+            {
+                $this->assertTrue(false);
+            }
+        };
+        (new TestExecutor([$failingTest], $output))->run();
+        self::expected(strpos($text, 'at ' . __FILE__ . ':') !== false, 'Expected the location of the failed test');
+
+        // Floats are shown with every digit
+        try {
+            assert_strict_equals(0.3, 0.1 + 0.2);
+            throw new RuntimeException('Expected an assertion failure');
+        } catch (AssertionFailureException $e) {
+            self::expected(strpos($e->getMessage(), '0.30000000000000004') !== false, 'Expected 0.30000000000000004 in: ' . $e->getMessage());
+        }
+
+        // Every string ends with ''
+        assert_string_ends_with('Hello', '');
+
+        // Peak memory counts what the callback frees before returning
+        if (function_exists('memory_reset_peak_usage')) {
+            assert_peak_memory_usage_less_than(1024 * 1024, function () {
+                $a = str_repeat('a', 1024);
+            });
+            try {
+                assert_peak_memory_usage_less_than(1024 * 1024, function () {
+                    $a = str_repeat('a', 2 * 1024 * 1024);
+                });
+                throw new RuntimeException('Expected a peak memory failure');
+            } catch (AssertionFailureException $e) {
+            }
+        }
+    }
+
+    private static function expected($condition, ?string $errorMessage = null): void
     {
         if (!$condition) {
             throw new RuntimeException($errorMessage);
